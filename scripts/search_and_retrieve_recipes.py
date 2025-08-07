@@ -31,8 +31,10 @@ from googlesearch import search  # pip install googlesearch-python
 from sentence_transformers import SentenceTransformer
 
 # -------------------- 專案路徑 --------------------
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-ROOT_DIR = os.path.dirname(BASE_DIR)
+# 取得當前腳本的絕對路徑
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+# 專案根目錄（scripts 的上一層）
+ROOT_DIR = os.path.dirname(SCRIPT_DIR)
 
 # -------------------- 檔案路徑 --------------------
 tags_path = os.path.join(ROOT_DIR, "data", "embeddings", "tags.json")
@@ -67,15 +69,16 @@ print("載入清理後的食譜資料...")
 # 動態讀取 data/clean 下所有蔬菜資料夾
 CLEAN_ROOT = os.path.join(ROOT_DIR, "data", "clean")
 vege_names = [
-    name for name in os.listdir(CLEAN_ROOT)
+    name
+    for name in os.listdir(CLEAN_ROOT)
     if os.path.isdir(os.path.join(CLEAN_ROOT, name))
 ]
 
 # 用來收集不同蔬菜的 DataFrame
-df_cleaned_list  = []
-df_preview_list  = []
+df_cleaned_list = []
+df_preview_list = []
 df_detailed_list = []
-df_steps_list    = []
+df_steps_list = []
 
 for v in vege_names:
     folder = os.path.join(CLEAN_ROOT, v)
@@ -83,41 +86,37 @@ for v in vege_names:
     df_cleaned_list.append(
         pd.read_csv(
             os.path.join(folder, f"{v}_recipes_cleaned.csv"),
-            sep=";", encoding="utf-8-sig"
+            sep=";",
+            encoding="utf-8-sig",
         )
         .rename(columns=lambda x: x.strip())
         .assign(vege_name=v)
     )
     df_preview_list.append(
         pd.read_csv(
-            os.path.join(folder, f"{v}_preview_ingredients.csv"),
-            encoding="utf-8-sig"
+            os.path.join(folder, f"{v}_preview_ingredients.csv"), encoding="utf-8-sig"
         )
         .rename(columns=lambda x: x.strip())
         .assign(vege_name=v)
     )
     df_detailed_list.append(
         pd.read_csv(
-            os.path.join(folder, f"{v}_detailed_ingredients.csv"),
-            encoding="utf-8-sig"
+            os.path.join(folder, f"{v}_detailed_ingredients.csv"), encoding="utf-8-sig"
         )
         .rename(columns=lambda x: x.strip())
         .assign(vege_name=v)
     )
     df_steps_list.append(
-        pd.read_csv(
-            os.path.join(folder, f"{v}_recipe_steps.csv"),
-            encoding="utf-8-sig"
-        )
+        pd.read_csv(os.path.join(folder, f"{v}_recipe_steps.csv"), encoding="utf-8-sig")
         .rename(columns=lambda x: x.strip())
         .assign(vege_name=v)
     )
 
 # 合併成四個大表
-df_cleaned  = pd.concat(df_cleaned_list,  ignore_index=True)
-df_preview  = pd.concat(df_preview_list,  ignore_index=True)
+df_cleaned = pd.concat(df_cleaned_list, ignore_index=True)
+df_preview = pd.concat(df_preview_list, ignore_index=True)
 df_detailed = pd.concat(df_detailed_list, ignore_index=True)
-df_steps    = pd.concat(df_steps_list,    ignore_index=True)
+df_steps = pd.concat(df_steps_list, ignore_index=True)
 
 # ==============================================================
 #  ★★★ 新增區塊 1：準備「食材字典」 ★★★
@@ -149,7 +148,7 @@ print(f"食材字典大小：{len(ING_SET)}")
 #  ★★★ 新增區塊 ：分類與抽取常量 ★★★
 # ==============================================================
 # 分類槽位
-CLASS_DICT    = {"素食", "葷食"}
+CLASS_DICT = {"素食", "葷食"}
 CLASS_MAPPING = {"素食": "vegetarian", "葷食": "non_vegetarian"}
 # 未來可擴展口味槽位 FLAVOR_VOCAB = {...}
 
@@ -173,18 +172,23 @@ def jieba_extract(text: str) -> List[str]:
 def llm_extract(text: str, model_name: str = "qwen3:4b-q4_K_M") -> List[str]:
     """呼叫 Ollama 模型抽取關鍵字（後援）"""
     prompt = LLM_PROMPT.format(text=text)
-    res = subprocess.run(
-        ["ollama", "run", model_name, prompt],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-    ).stdout
     try:
-        items = json.loads(res)
-    except json.JSONDecodeError:
-        items = re.split(r"[，,]\s*", res)
-    # 只留字典內詞
-    return [i.strip() for i in items if i.strip() in ING_SET]
+        res = subprocess.run(
+            ["ollama", "run", model_name, prompt],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=True,
+        ).stdout
+        try:
+            items = json.loads(res)
+        except json.JSONDecodeError:
+            items = re.split(r"[，,]\s*", res)
+        # 只留字典內詞
+        return [i.strip() for i in items if i.strip() in ING_SET]
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        # Ollama 不可用時回傳空列表
+        return []
 
 
 def pull_ingredients(user_text: str) -> List[str]:
@@ -335,6 +339,34 @@ def search_by_partial_ingredients(query, top_k=3, allowed_ids=None):
     return results
 
 
+def generate_simple_recommendation(recipes: list) -> str:
+    """
+    當 Ollama 不可用時的簡單推薦替代方案
+    """
+    if not recipes:
+        return "找不到符合的食譜。"
+
+    result_lines = []
+    for i, r in enumerate(recipes, 1):
+        rec = r["recipe"]
+        recipe_name = rec.get("食譜名稱", "未知食譜")
+        ingredients = rec.get("ingredients", [])
+
+        # 取前5個主要食材
+        main_ingredients = [ing["ingredient_name"] for ing in ingredients[:5]]
+        ingredients_str = "、".join(main_ingredients)
+        if len(ingredients) > 5:
+            ingredients_str += "等"
+
+        result_lines.append(
+            f"{i}. {recipe_name} (ID: {r['id']})\n"
+            f"   主要食材：{ingredients_str}\n"
+            f"   適合喜愛{recipe_name.split('_')[0] if '_' in recipe_name else '這類料理'}的朋友。"
+        )
+
+    return "\n\n".join(result_lines)
+
+
 def call_ollama_llm(
     user_query: str, recipes: list, model: str = "qwen3:4b-q4_K_M"
 ) -> str:
@@ -384,8 +416,10 @@ def call_ollama_llm(
             check=True,
         )
         return result.stdout.strip()
-    except subprocess.CalledProcessError as e:
-        return f"Ollama 發生錯誤：{e.stderr.strip()}"
+    except (subprocess.CalledProcessError, FileNotFoundError) as e:
+        # Ollama 不可用時的替代方案
+        return generate_simple_recommendation(recipes)
+
 
 # ==============================================================
 #  Google 後備搜索 & 摘要歸納
@@ -403,6 +437,7 @@ def google_search_recipes(keyword: str, k: int = 5) -> List[Dict]:
             {"title": item.title, "link": item.url, "snippet": item.description}
         )
     return results
+
 
 def summarize_search_results(
     user_query: str, results: list, model: str = "qwen3:4b-q4_K_M"
@@ -433,13 +468,23 @@ def summarize_search_results(
         """
     )
 
-    res = subprocess.run(
-        ["ollama", "run", model, prompt],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-    )
-    return res.stdout.strip()
+    try:
+        res = subprocess.run(
+            ["ollama", "run", model, prompt],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=True,
+        )
+        return res.stdout.strip()
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        # Ollama 不可用時的簡單格式化
+        simple_results = []
+        for r in results:
+            simple_results.append(
+                f"• {r['title']}\n  {r['snippet'][:50]}...\n  {r['link']}"
+            )
+        return "\n\n".join(simple_results)
 
 
 def pretty_print(item: dict):
@@ -476,7 +521,7 @@ if __name__ == "__main__":
         tokens = jieba.lcut(raw_input_text)
 
         # 2) 抽出 class、hates_pork
-        classes    = [t for t in tokens if t in CLASS_DICT]
+        classes = [t for t in tokens if t in CLASS_DICT]
         hates_pork = "不吃豬肉" in raw_input_text
 
         # 3) 先擷取食材關鍵字
@@ -487,12 +532,14 @@ if __name__ == "__main__":
         if classes:
             diet_key = CLASS_MAPPING[classes[0]]
             allowed_ids = [
-                int(rid) for rid, info in CLASSIFY_MAP.items()
+                int(rid)
+                for rid, info in CLASSIFY_MAP.items()
                 if info["diet"] == diet_key
             ]
             if hates_pork:
                 allowed_ids = [
-                    rid for rid in allowed_ids
+                    rid
+                    for rid in allowed_ids
                     if not CLASSIFY_MAP[str(rid)]["uses_pork"]
                 ]
 
@@ -501,8 +548,7 @@ if __name__ == "__main__":
             sample_ids = random.sample(allowed_ids, k=min(3, len(allowed_ids)))
             for rid in sample_ids:
                 rec = get_recipe_by_id(
-                    rid,
-                    (df_cleaned, df_preview, df_detailed, df_steps)
+                    rid, (df_cleaned, df_preview, df_detailed, df_steps)
                 )
                 pretty_print({"id": rid, "score": 1.0, "recipe": rec})
             continue
@@ -520,15 +566,10 @@ if __name__ == "__main__":
 
         # 7) 有關鍵字 → 本地檢索
         query = ", ".join(keywords)
-        res = search_by_partial_ingredients(
-            query, top_k=3, allowed_ids=allowed_ids
-        )
-                # 7.1) 如果使用者有說 "不吃豬肉"，統一在這裡再剔除所有 uses_pork = True 的項目
+        res = search_by_partial_ingredients(query, top_k=3, allowed_ids=allowed_ids)
+        # 7.1) 如果使用者有說 "不吃豬肉"，統一在這裡再剔除所有 uses_pork = True 的項目
         if hates_pork:
-            res = [
-                hit for hit in res
-                if not CLASSIFY_MAP[str(hit["id"])]["uses_pork"]
-            ]
+            res = [hit for hit in res if not CLASSIFY_MAP[str(hit["id"])]["uses_pork"]]
 
         # 8) 若本地查無結果，再跑 Google
         if not res:
