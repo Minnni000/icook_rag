@@ -23,6 +23,7 @@ import subprocess
 import textwrap
 from collections import defaultdict
 from typing import Dict, List
+import psycopg2
 
 import jieba
 import numpy as np
@@ -30,8 +31,21 @@ import pandas as pd
 from googlesearch import search  # pip install googlesearch-python
 from sentence_transformers import SentenceTransformer
 
+
 # -------------------- 專案路徑 --------------------
-# 取得當前腳本的絕對路徑
+# -------------------- 資料庫連接設定 --------------------
+def get_db_connection():
+    """建立資料庫連接"""
+    return psycopg2.connect(
+        host="localhost",
+        database="postgres",
+        user="lorraine",
+        password="0000",
+        port=5432,
+    )
+
+
+# 取得當前腳本的絕對路徑（保留用於 embeddings 檔案路徑）
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 # 專案根目錄（scripts 的上一層）
 ROOT_DIR = os.path.dirname(SCRIPT_DIR)
@@ -64,59 +78,124 @@ for item in tags:
     id2tags[rid].add(item["tag"])
 
 # -------------------- 載入食譜資料 --------------------
-print("載入清理後的食譜資料...")
+print("從資料庫載入食譜資料...")
 
-# 動態讀取 data/clean 下所有蔬菜資料夾
-CLEAN_ROOT = os.path.join(ROOT_DIR, "data", "clean")
-vege_names = [
-    name
-    for name in os.listdir(CLEAN_ROOT)
-    if os.path.isdir(os.path.join(CLEAN_ROOT, name))
-]
 
-# 用來收集不同蔬菜的 DataFrame
-df_cleaned_list = []
-df_preview_list = []
-df_detailed_list = []
-df_steps_list = []
-
-for v in vege_names:
-    folder = os.path.join(CLEAN_ROOT, v)
-    # cleaned.csv 可能以分號分隔
-    df_cleaned_list.append(
-        pd.read_csv(
-            os.path.join(folder, f"{v}_recipes_cleaned.csv"),
-            sep=";",
-            encoding="utf-8-sig",
+def load_data_from_db():
+    """從資料庫載入所有食譜相關資料"""
+    conn = get_db_connection()
+    try:
+        # 載入主食譜表
+        df_cleaned = pd.read_sql_query(
+            """
+            SELECT * FROM recipes_cleaned
+        """,
+            conn,
         )
-        .rename(columns=lambda x: x.strip())
-        .assign(vege_name=v)
-    )
-    df_preview_list.append(
-        pd.read_csv(
-            os.path.join(folder, f"{v}_preview_ingredients.csv"), encoding="utf-8-sig"
+
+        # 載入預覽食材表
+        df_preview = pd.read_sql_query(
+            """
+            SELECT * FROM preview_ingredients
+        """,
+            conn,
         )
-        .rename(columns=lambda x: x.strip())
-        .assign(vege_name=v)
-    )
-    df_detailed_list.append(
-        pd.read_csv(
-            os.path.join(folder, f"{v}_detailed_ingredients.csv"), encoding="utf-8-sig"
+
+        # 載入詳細食材表
+        df_detailed = pd.read_sql_query(
+            """
+            SELECT * FROM detailed_ingredients
+        """,
+            conn,
         )
-        .rename(columns=lambda x: x.strip())
-        .assign(vege_name=v)
-    )
-    df_steps_list.append(
-        pd.read_csv(os.path.join(folder, f"{v}_recipe_steps.csv"), encoding="utf-8-sig")
-        .rename(columns=lambda x: x.strip())
-        .assign(vege_name=v)
+
+        # 載入製作步驟表
+        df_steps = pd.read_sql_query(
+            """
+            SELECT * FROM recipe_steps
+        """,
+            conn,
+        )
+
+        print(f"成功從資料庫載入資料：")
+        print(f"  - 食譜數量: {len(df_cleaned)}")
+        print(f"  - 預覽食材數量: {len(df_preview)}")
+        print(f"  - 詳細食材數量: {len(df_detailed)}")
+        print(f"  - 製作步驟數量: {len(df_steps)}")
+
+        return df_cleaned, df_preview, df_detailed, df_steps
+
+    except Exception as e:
+        print(f"資料庫載入錯誤: {e}")
+        print("嘗試從 CSV 檔案載入...")
+        return load_data_from_csv()
+    finally:
+        conn.close()
+
+
+def load_data_from_csv():
+    """備用方案：從 CSV 檔案載入資料"""
+    # 動態讀取 data/clean 下所有蔬菜資料夾
+    CLEAN_ROOT = os.path.join(ROOT_DIR, "data", "clean")
+    vege_names = [
+        name
+        for name in os.listdir(CLEAN_ROOT)
+        if os.path.isdir(os.path.join(CLEAN_ROOT, name))
+    ]
+
+    # 用來收集不同蔬菜的 DataFrame
+    df_cleaned_list = []
+    df_preview_list = []
+    df_detailed_list = []
+    df_steps_list = []
+
+    for v in vege_names:
+        folder = os.path.join(CLEAN_ROOT, v)
+        # cleaned.csv 可能以分號分隔
+        df_cleaned_list.append(
+            pd.read_csv(
+                os.path.join(folder, f"{v}_recipes_cleaned.csv"),
+                sep=";",
+                encoding="utf-8-sig",
+            )
+            .rename(columns=lambda x: x.strip())
+            .assign(vege_name=v)
+        )
+        df_preview_list.append(
+            pd.read_csv(
+                os.path.join(folder, f"{v}_preview_ingredients.csv"),
+                encoding="utf-8-sig",
+            )
+            .rename(columns=lambda x: x.strip())
+            .assign(vege_name=v)
+        )
+        df_detailed_list.append(
+            pd.read_csv(
+                os.path.join(folder, f"{v}_detailed_ingredients.csv"),
+                encoding="utf-8-sig",
+            )
+            .rename(columns=lambda x: x.strip())
+            .assign(vege_name=v)
+        )
+        df_steps_list.append(
+            pd.read_csv(
+                os.path.join(folder, f"{v}_recipe_steps.csv"), encoding="utf-8-sig"
+            )
+            .rename(columns=lambda x: x.strip())
+            .assign(vege_name=v)
+        )
+
+    # 合併成四個大表
+    return (
+        pd.concat(df_cleaned_list, ignore_index=True),
+        pd.concat(df_preview_list, ignore_index=True),
+        pd.concat(df_detailed_list, ignore_index=True),
+        pd.concat(df_steps_list, ignore_index=True),
     )
 
-# 合併成四個大表
-df_cleaned = pd.concat(df_cleaned_list, ignore_index=True)
-df_preview = pd.concat(df_preview_list, ignore_index=True)
-df_detailed = pd.concat(df_detailed_list, ignore_index=True)
-df_steps = pd.concat(df_steps_list, ignore_index=True)
+
+# 載入資料
+df_cleaned, df_preview, df_detailed, df_steps = load_data_from_db()
 
 # ==============================================================
 #  ★★★ 新增區塊 1：準備「食材字典」 ★★★
